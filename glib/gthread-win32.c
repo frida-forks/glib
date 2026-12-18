@@ -383,6 +383,7 @@ typedef VOID (NTAPI *GThreadFlsCallback) (PVOID data);
 typedef DWORD (WINAPI *GThreadFlsAllocFunc) (GThreadFlsCallback callback);
 typedef BOOL (WINAPI *GThreadFlsSetValueFunc) (DWORD index, PVOID value);
 typedef BOOL (WINAPI *GThreadFlsFreeFunc) (DWORD index);
+typedef BOOLEAN (NTAPI *GThreadDllShutdownInProgressFunc) (void);
 
 static void g_thread_ensure_destructor_registered (void);
 
@@ -391,6 +392,7 @@ static GPtrSet                *g_thread_privates;
 static DWORD                   g_thread_cleanup_fls;
 static GThreadFlsSetValueFunc  g_thread_fls_set_value;
 static GThreadFlsFreeFunc      g_thread_fls_free;
+static GThreadDllShutdownInProgressFunc g_thread_dll_shutdown_in_progress;
 
 static DWORD
 _g_private_get_impl (GPrivate *key)
@@ -1435,12 +1437,22 @@ g_thread_fls_init (void)
   g_thread_fls_set_value =
       (GThreadFlsSetValueFunc) GetProcAddress (kernel32, "FlsSetValue");
   g_thread_fls_free = (GThreadFlsFreeFunc) GetProcAddress (kernel32, "FlsFree");
+
+  g_thread_dll_shutdown_in_progress = (GThreadDllShutdownInProgressFunc)
+      GetProcAddress (GetModuleHandleW (L"NTDLL.DLL"), "RtlDllShutdownInProgress");
 }
 
 static void NTAPI
 g_thread_win32_fls_callback (PVOID data)
 {
   DWORD owner_id = GPOINTER_TO_UINT (data);
+
+  /* When the process is exiting, the other threads have been terminated wherever
+   * they were, possibly holding the allocator's lock or ours, and nothing will
+   * collect what we would schedule here. */
+  if (g_thread_dll_shutdown_in_progress != NULL &&
+      g_thread_dll_shutdown_in_progress ())
+    return;
 
   if (glib_initialized && owner_id == GetCurrentThreadId ())
     _g_thread_win32_thread_detach ();
